@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager                    # 定义应用启�
 from fastapi import Depends, FastAPI, Query, Request          # 路由、依赖、查询参数与请求对象
 from fastapi.responses import FileResponse, RedirectResponse  # 返回同源静态前端页面与根路径跳转
 
-from app import db, service                                  # 数据库上下文与业务服务层
+from app import db, deploy_seed, service                    # 数据库上下文、部署播种与业务服务层
 from app.config import load_config, resolve_path            # 加载 config.yaml 与解析前端文件路径
 from app.llm import QwenClient                              # 启动时校验本地千问地址是否合法
 from app.models import (ChangeCloneIn, ChangeCreateIn, EffectiveIn,  # 全部请求体模型
@@ -33,6 +33,8 @@ async def lifespan(app: FastAPI):
     QwenClient(cfg)                                          # http 模式下地址不合法时立即失败
     app.state.cfg = cfg                                      # 挂到应用状态，路由只读不改写
     app.state.db_path = init_info["db_path"]                # 保存绝对数据库路径，避免每请求重复解析
+    seed_info = deploy_seed.maybe_seed(cfg, init_info["db_path"])  # 部署期按需播种（仅 APP_SEED_DEMO=1 且空库）
+    init_info["deploy_seed"] = seed_info                     # 把播种结果挂进初始化信息，/health 可观测
     app.state.init_info = init_info                          # 保存初始化结果，供 /health 展示
     yield                                                    # 应用运行期
     # 关闭阶段无需释放资源：每个请求的连接都在 session 上下文里即时关闭。

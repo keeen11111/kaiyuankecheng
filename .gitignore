@@ -33,3 +33,6 @@ data/*.sqlite*
 # 操作系统元数据
 .DS_Store
 Thumbs.db
+
+# 发布平台生成的标记文件（非源码）
+.wbapp_*.genie
