@@ -98,10 +98,10 @@ label{display:block;font-size:12px;color:var(--sub);margin:0 0 4px}  /* 表单�
 .login-formbox .sub{color:var(--sub);font-size:13px;margin:0 0 26px}  /* 表单副标题 */
 .ifield{position:relative;margin-bottom:16px}                  /* 带图标的输入框容器 */
 .ifield .ico{position:absolute;left:13px;top:50%;transform:translateY(-50%);color:#98a2b3;font-size:15px;pointer-events:none}  /* 输入框左侧图标 */
-.ifield input{width:100%;height:44px;padding:0 52px 0 40px;border:1px solid var(--line);border-radius:9px;background:#fff;outline:none;font-size:14px}  /* 输入框本体 */
+.ifield input{width:100%;height:44px;padding:0 72px 0 40px;border:1px solid var(--line);border-radius:9px;background:#fff;outline:none;font-size:14px}  /* 输入框本体，右侧留白给显隐按钮 */
 .ifield input:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(47,111,235,.12)}  /* 输入框聚焦态 */
-.ifield .pw-toggle{position:absolute;right:8px;top:50%;transform:translateY(-50%);border:0;background:transparent;cursor:pointer;color:#98a2b3;font-size:12px;padding:6px 9px;border-radius:6px}  /* 密码显隐切换按钮 */
-.ifield .pw-toggle:hover{background:#f2f4f7;color:var(--sub)}  /* 切换按钮悬停 */
+.ifield .pw-toggle{position:absolute;right:8px;top:50%;transform:translateY(-50%);border:1px solid var(--pri);background:var(--pri-soft);cursor:pointer;color:var(--pri);font-size:12px;font-weight:600;padding:6px 11px;border-radius:6px}  /* 密码显隐切换按钮：主色边框+浅底+加粗，清晰可见 */
+.ifield .pw-toggle:hover{background:var(--pri);color:#fff}  /* 切换按钮悬停：反白强调 */
 .login-btn{width:100%;height:44px;border:0;border-radius:9px;background:var(--pri);color:#fff;font-size:15px;font-weight:600;cursor:pointer;margin-top:4px}  /* 登录按钮 */
 .login-btn:hover{background:#1f5ad0}                           /* 登录按钮悬停 */
 .login-btn:disabled{opacity:.6;cursor:wait}                     /* 登录按钮加载态 */
@@ -638,18 +638,17 @@ function closeDrawer(){                                         // 关闭详情�
 
 ["lg-actor","lg-pin"].forEach(id => $(id).addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); }));  // 账号框与口令框回车即登录
 
-async function boot(){                                          // 页面加载即自动登录，直接落在工作台看板
-  try {                                                        // 未开启演示或服务不可用时退回登录页
-    const d = await api("/api/v1/auth/demo");                  // 向服务端要演示令牌，前端不持有任何口令
-    S.token = d.token;                                         // 令牌只放内存
-    S.actor = d.actor;                                         // 保存身份与角色
-    await enterApp();                                          // 进入主界面（管理员默认落工作台）
-  } catch(e) {                                                 // 任何失败都不阻塞页面
-    $("login").classList.remove("hidden");                     // 显示登录层，允许手输口令
-  }
-}                                                               // 自动登录结束
+function boot(){                                                // 页面加载只显示登录页，绝不自动登录
+  // 为什么不再自动登录：任何"打开即进"的后门都等价于跳过口令校验，
+  // 一旦配置残留或被误开，输错口令也能进系统；现在系统只有一条登录路径——输账号与口令。
+  S.token = "";                                                // 内存令牌保持为空，强制走登录
+  S.actor = null;                                              // 身份保持为空
+  $("login").classList.remove("hidden");                       // 显示登录层
+  $("app").classList.add("hidden");                            // 确保应用主体隐藏
+  $("lg-pin").focus();                                         // 光标落在口令框，方便直接输入
+}                                                               // 启动结束
 
-boot();                                                         // 立即执行，无需用户点击
+boot();                                                         // 立即执行，落在登录页
 </script>                                                       <!-- 脚本结束 -->
 </body>                                                         <!-- 页面主体结束 -->
 </html>                                                         <!-- 文档结束 -->

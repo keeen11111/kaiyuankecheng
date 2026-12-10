@@ -13,7 +13,7 @@ from app.models import (ChangeCloneIn, ChangeCreateIn, EffectiveIn,  # 全部请
                         ResearchRunIn, ReviewIn, TokenIn)
 from app.prompts import load_prompts                        # 启动时校验提示词文件可读
 from app.response import BizError, install_handlers, ok      # 统一响应与全局异常处理
-from app.security import issue_demo_token, require_roles      # 角色校验依赖工厂与演示令牌签发
+from app.security import require_roles                        # 角色校验依赖工厂（免登录后门已删除）
 
 
 @asynccontextmanager                                          # 声明异步生命周期上下文
@@ -84,21 +84,6 @@ async def post_token(request: Request, body: TokenIn) -> dict:
         账号或口令错误抛 UNAUTHORIZED(401)，统一结构返回。
     """
     return ok(service.sign_token(request.app.state.cfg, body))  # 委托服务层校验口令
-
-
-@app.get("/api/v1/auth/demo")                                # 前端"打开即看板"的演示令牌入口
-async def get_demo_token(request: Request) -> dict:
-    """签发免登录演示令牌。
-
-    入参:
-        request: 当前请求，用于读取应用状态中的配置。
-    出参:
-        统一结构，data 为 token/expires_at/actor。
-    失败时:
-        config.yaml 的 ui.auto_login_actor 为空或账号不存在时抛 DEMO_LOGIN_DISABLED(403)，
-        前端捕获后退回手输口令的登录页，不会出现"半登录"状态。
-    """
-    return ok(issue_demo_token(request.app.state.cfg))       # 口令仍由服务端从环境变量注入
 
 
 @app.post("/api/v1/kb/documents")                            # 知识库文档入库
