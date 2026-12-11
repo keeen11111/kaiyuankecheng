@@ -374,17 +374,21 @@ async def get_audit_verify(request: Request,
 
 
 @app.get("/", include_in_schema=False)                       # 根路径跳转到前端页面，不进接口文档
-async def get_root() -> RedirectResponse:
-    """把根路径重定向到前端单页入口。
+async def get_root(request: Request) -> RedirectResponse:
+    """把根路径重定向到前端单页入口，并原样保留查询串。
 
     入参:
-        无。
+        request: 当前请求，用于读取原始查询串（如发布平台的 sharecode 分享码）。
     出参:
-        302 重定向到 /ui。
+        307 重定向到 /ui；原请求带查询串时原样带上，无查询串时跳转到 /ui。
     失败时:
         不会失败；前端页面本身不可用时由 /ui 返回统一错误结构。
     """
-    return RedirectResponse(url="/ui")                     # 固定跳转，页面路径不写在配置里也不含敏感信息
+    # 为什么保留查询串：公网分享链接形如 /?sharecode=xxx，发布平台前置鉴权层靠它放行；
+    # 早期固定跳 /ui 会丢掉 sharecode，导致用户点开链接被鉴权层拦成 403「链接不完整」。
+    query = request.url.query                              # 取原始查询串，不解析不改写，避免破坏编码
+    target = f"/ui?{query}" if query else "/ui"            # 有查询串原样转发，目标固定为 /ui 无开放重定向风险
+    return RedirectResponse(url=target)                    # 跳转目标仍是本地页面路径，不含口令等敏感信息
 
 
 @app.get("/ui", include_in_schema=False)                     # 前端单页入口，同源提供，无需 CORS

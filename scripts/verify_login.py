@@ -7,7 +7,8 @@
     1. /api/v1/auth/demo 免登录接口已彻底移除（404），前端不再有任何自动登录路径。
     2. 输错口令（含各种猜测）全部 401，拿不到令牌，进不了任何业务接口。
     3. 正确口令才能签发令牌，且令牌能访问受保护接口。
-    4. 前端源码不含 demo 自动登录调用，密码显隐按钮有可见样式。
+    4. 根路径跳转到 /ui 时保留 sharecode 查询串，公网分享链接不被鉴权层拦成 403。
+    5. 前端源码不含 demo 自动登录调用，密码显隐按钮有可见样式。
 """
 
 import os                                                       # 注入隔离环境变量
@@ -95,7 +96,13 @@ def main() -> None:
         check("令牌可访问业务接口(200)", authed.status_code == 200,  # 断言
               f"HTTP={authed.status_code}")                      # 详情
 
-    # 6. 前端静态断言：无 demo 自动登录，显隐按钮有可见样式
+        # 6. 根路径跳转必须保留 sharecode，否则公网分享链接被鉴权层拦成 403
+        jump = client.get("/?sharecode=DIY5KYVB4U", follow_redirects=False)  # 不跟随重定向，读取 Location
+        loc = jump.headers.get("location", "")                  # 取跳转目标
+        check("根路径跳转保留分享码", jump.status_code in (302, 307) and "sharecode=DIY5KYVB4U" in loc,  # 断言
+              f"HTTP={jump.status_code} Location={loc}")        # 详情
+
+    # 7. 前端静态断言：无 demo 自动登录，显隐按钮有可见样式
     html = (PROJECT_ROOT / "web" / "index.html").read_text(encoding="utf-8")  # 读前端源码
     check("前端无免登录自动调用", "/api/v1/auth/demo" not in html, "源码不含 demo 接口")  # 断言
     pw_rule = [ln for ln in html.splitlines() if ".pw-toggle{" in ln]  # 找到按钮样式规则那一行
