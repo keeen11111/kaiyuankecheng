@@ -36,3 +36,6 @@ Thumbs.db
 
 # 发布平台生成的标记文件（非源码）
 .wbapp_*.genie
+
+# 文档生成流水线的中间产物（草稿/HTML/快照），最终交付物已归位到 docs/
+output/
