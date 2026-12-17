@@ -216,13 +216,13 @@ def current_actor(authorization: str = Header(default=""),
         两处都没有可用令牌抛 BizError("UNAUTHORIZED", 401)，请求不会进入业务函数。
     """
     raw = ""                                                   # 最终待校验的令牌字符串
-    if authorization and authorization.startswith("Bearer "):  # 优先用标准 Bearer 头
+    if token and token.strip():                                # 优先用 query 参数里的令牌
+        # 为什么 query 优先：公开分享代理会注入自己的 Authorization 头（如 "Bearer sit_xxx"），
+        # 它会覆盖客户端真实令牌且无法通过签名校验；此时只有 query 通道带的是应用自己签发的令牌。
+        # 两种通道拿到令牌后走完全相同的签名与会话校验，安全强度一致，只是取值优先级不同。
+        raw = token.strip()                                    # 取 query 令牌（最可信）
+    elif authorization and authorization.startswith("Bearer "):  # 没有 query 令牌才用 Bearer 头
         raw = authorization[len("Bearer "):].strip()          # 去掉方案前缀
-    elif token:                                                # 头不可用时退回 query 参数
-        # 为什么要这条后备：某些公开分享/反向代理会剥离 Authorization 头，
-        # 前端即使正确带了 Bearer 也到不了应用；query 通道保证这类环境仍可用。
-        # 两种通道拿到令牌后走完全相同的签名与会话校验，安全强度一致。
-        raw = token.strip()                                    # 取 query 令牌
     if not raw:                                                # 两处都没有令牌
         raise BizError("UNAUTHORIZED", "请使用 Bearer 令牌", 401)  # 统一拒绝，不泄露细节
     from app.config import load_config                        # 延迟导入，避免模块加载顺序循环依赖

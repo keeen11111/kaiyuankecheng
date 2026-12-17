@@ -58,24 +58,6 @@ def _db_path(request: Request) -> str:
     return request.app.state.db_path                         # 启动期已解析好，直接使用
 
 
-@app.get("/__diag", include_in_schema=False)                  # 临时诊断：回显本应用实际收到的鉴权输入
-async def get_diag(request: Request, token: str | None = Query(default=None)) -> dict:
-    """临时诊断接口，回显服务端实际收到的头与参数，用于定位代理是否改写请求。
-
-    入参:
-        request: 当前请求。
-        token: query 令牌参数。
-    出参:
-        统一结构，data 含 authorization 头长度、前缀与 token 参数长度。
-    失败时:
-        不会失败。
-    """
-    auth = request.headers.get("authorization", "")            # 读取实际收到的头
-    return ok({"auth_len": len(auth),                          # 头长度
-               "auth_prefix": auth[:12],                       # 头前缀（不回显完整令牌）
-               "query_token_len": len(token or "")})           # query 令牌长度
-
-
 @app.get("/health")                                           # 探活接口，无需鉴权
 async def get_health(request: Request) -> dict:
     """健康检查。
