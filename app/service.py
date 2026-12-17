@@ -11,8 +11,8 @@ from app.db import (STATUS_APPROVED, STATUS_DRAFT,            # 状态常量
                     STATUS_EFFECTIVE, STATUS_PENDING_REVIEW,
                     STATUS_REJECTED, STATUS_RESEARCH_DONE,
                     STATUS_RESEARCHING, STATUS_REVIEW_ONE,
-                    dumps, loads, now_utc, new_id, session)
-from app.harness import run_research                          # 现场调研 harness
+                    dumps, loads, now_utc, new_id, session, transaction)
+from app.harness import conduct_research, persist_research, run_research  # 现场调研 harness（分阶段与兼容入口）
 from app.response import BizError                              # 全部可预期失败都抛业务异常
 from app.security import has_role, issue_token, mask_salary   # 角色判断、令牌签发、薪酬脱敏
 
@@ -460,6 +460,58 @@ def run_change_research(conn: sqlite3.Connection, cfg: dict, actor: dict,
             "rounds": result["rounds"], "conclusion": result["conclusion"],
             "transcript": result["transcript"],            # 完整工具调用轨迹，供追溯与回归断言
             "version_status": STATUS_DRAFT}                 # 明确仍未进入复核
+
+
+def run_change_research_staged(db_path: str, cfg: dict, actor: dict,
+                               version_id: str, payload: Any) -> dict:
+    """分阶段执行调研：慢模型在只读连接上跑，落库走短写事务，避免长持写锁。
+
+    入参:
+        db_path: 数据库绝对路径，函数内部自行打开两段连接。
+        cfg: 全局配置。
+        actor: 当前身份。
+        version_id: 版本 ID。
+        payload: ResearchRunIn 请求对象。
+    出参:
+        与 run_change_research 完全一致的摘要字典，前端无感知。
+    失败时:
+        模型编排失败直接抛出，未产生任何写入；落库阶段失败由短事务回滚，
+        版本状态不会被永久留在 RESEARCHING。
+    """
+    # 阶段一（只读、不持写锁）：读版本、校验状态、跑慢模型与只读知识库检索，产出结论。
+    # 为什么分两段：http 模式下模型一次调用可达数十秒，若包在 BEGIN IMMEDIATE 里，
+    # 整个库被独占，其他经办人的复核/生效请求全部排队甚至超时；拆开后慢操作不占锁。
+    with session(db_path) as read_conn:                       # 只读连接，模型跑多久都不阻塞写者
+        version = _get_version(read_conn, version_id)         # 读取版本
+        _assert_status(version, (STATUS_DRAFT,))             # 只有草稿能发起调研
+        question = payload.question or version.get("research_question") or ""  # 优先本次覆盖问题
+        if not question:                                      # 两者都空时用默认问题兜底
+            question = _get_research_question(read_conn, version_id)  # 生成默认问题
+        version_ctx = dict(version)                           # 复制版本信息
+        version_ctx["reason"] = version["reason"]            # 事由传给 harness
+        version_ctx["grade"] = ""                            # 职级不外发
+        result = conduct_research(read_conn, cfg, version_ctx, question,  # 跑模型编排（只读检索 + 多轮调用）
+                                  dict(payload.field_answers), actor["actor_id"])  # 传现场答复
+
+    # 阶段二（短写事务）：仅做状态翻转、会话落库与审计，毫秒级完成，不覆盖模型耗时。
+    with session(db_path) as write_conn:                      # 另开写连接
+        with transaction(write_conn):                         # 短事务，进入即抢锁、离开即释放
+            current = _get_version(write_conn, version_id)    # 重新读版本，防止期间被并发改状态
+            _assert_status(current, (STATUS_DRAFT,))          # 二次校验：并发场景下仍只接受草稿
+            write_conn.execute(                               # 标记调研中（同一短事务内立即改回，不长期停留）
+                "UPDATE salary_change_versions SET status=? WHERE version_id=?",  # 占位符
+                (STATUS_RESEARCHING, version_id),             # 短暂状态
+            )                                                 # 更新结束
+            write_conn.execute(                               # 调研结束，状态回到草稿并挂会话 ID
+                "UPDATE salary_change_versions SET status=?,research_session_id=? WHERE version_id=?",  # 占位符
+                (STATUS_DRAFT, result["session_id"], version_id),  # 挂会话但不改变流程状态
+            )                                                 # 更新结束
+            persist_research(write_conn, result)              # 落库调研会话（含结论，待人工确认）
+            append_audit(write_conn, actor["actor_id"], "RESEARCH_RUN", version_id,  # 审计调研动作
+                         {"session_id": result["session_id"], "rounds": result["rounds"]})  # 只写轮数
+    return {"session_id": result["session_id"], "status": result["status"],  # 返回与旧版一致的摘要
+            "rounds": result["rounds"], "conclusion": result["conclusion"],
+            "transcript": result["transcript"], "version_status": STATUS_DRAFT}  # 明确仍未进入复核
 
 
 def _get_research_question(conn: sqlite3.Connection, version_id: str) -> str:

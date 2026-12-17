@@ -251,9 +251,10 @@ async def post_research_run(request: Request, version_id: str, body: ResearchRun
     失败时:
         状态不符返回 INVALID_STATUS(409)；模型不可用返回 LLM_UNAVAILABLE；事务回滚。
     """
-    with db.session(_db_path(request)) as conn:             # 打开连接
-        with db.transaction(conn):                         # 调研记录与版本状态变更同事务
-            data = service.run_change_research(conn, request.app.state.cfg, actor, version_id, body)  # 执行调研
+    # 委托分阶段实现：慢模型在只读连接上跑（不持写锁），落库走短写事务；
+    # 路由不再包长事务，避免 http 模式下模型调用期间独占整个库。
+    data = service.run_change_research_staged(_db_path(request), request.app.state.cfg,  # 分阶段执行
+                                              actor, version_id, body)                  # 传身份、版本与请求体
     return ok(data)                                        # 统一封装
 
 

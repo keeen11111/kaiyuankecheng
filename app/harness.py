@@ -113,22 +113,23 @@ def _execute_tool(conn, cfg: dict, tool: str, args: dict,
     return {"tool": tool, "result": result}               # 返回统一工具执行结果
 
 
-def run_research(conn, cfg: dict, version: dict, question: str,
-                 field_answers: dict[str, str], actor_id: str) -> dict:
-    """跑一场现场调研，产出待人工确认的结构化结论。
+def conduct_research(conn, cfg: dict, version: dict, question: str,
+                     field_answers: dict[str, str], actor_id: str) -> dict:
+    """只做模型编排与只读检索，产出结论但不写任何表（供写事务外调用）。
 
     入参:
-        conn: 当前写事务中的数据库连接。
+        conn: 只读数据库连接，仅供 kb_search 工具检索知识库，不执行任何写入。
         cfg: 全局配置。
         version: 变更版本字典（已脱敏上下文由调用方构造）。
         question: 本场调研核心问题。
         field_answers: 现场人员答复映射。
-        actor_id: 发起人 ID，写入会话与审计上下文。
+        actor_id: 发起人 ID，随结果返回供落库阶段写审计。
     出参:
-        {"session_id","status","rounds","conclusion","transcript"}，status 恒为 WAIT_CONFIRM。
+        {"session_id","status","rounds","conclusion","transcript","actor_id"}，
+        status 恒为 WAIT_CONFIRM；调用方需在短写事务里据此落库。
     失败时:
         工具越权、结论不合规、超过最大轮数、模型不可用时抛对应 BizError；
-        事务由调用方回滚，版本不会停留在 RESEARCHING，也不会自动进入复核。
+        本函数不碰数据库写操作，失败时无需回滚会话表（还没写）。
     """
     prompts = load_prompts(cfg["prompts"]["file"])         # 从 docs 读取提示词，代码不含提示词文本
     client = QwenClient(cfg)                               # 构造本地千问客户端（含内网地址审查）
@@ -177,14 +178,53 @@ def run_research(conn, cfg: dict, version: dict, question: str,
     if conclusion is None:                              # 跑满轮数仍未给出结论
         raise BizError("RESEARCH_MAX_ROUNDS", "调研超过最大轮数且未产出结论")  # 明确失败
     session_id = new_id("ses")                          # 生成会话 ID
+    # 只返回结构化结果；落库交给 persist_research 在短写事务里完成。
+    # 为什么把写库拆出去：模型调用是慢操作（http 模式可达数十秒），
+    # 若在写事务里跑会长时间持有 SQLite 写锁，阻塞所有复核/生效请求；
+    # 拆开后慢模型只读不持锁，只有下面这条 INSERT 才进入短事务。
+    return {"session_id": session_id, "status": "WAIT_CONFIRM",  # 返回待确认会话
+            "rounds": rounds, "conclusion": conclusion, "transcript": transcript,
+            "actor_id": actor_id, "version_id": version["version_id"],  # 带上落库所需的版本 ID
+            "question": question}                       # 带上落库所需的问题
+
+
+def persist_research(conn, result: dict) -> None:
+    """把已产出的调研结论落库（必须在短写事务里调用）。
+
+    入参:
+        conn: 写事务中的数据库连接。
+        result: conduct_research 返回的结构化结果字典。
+    出参:
+        无返回值，成功时会话已写入 research_sessions 表。
+    失败时:
+        写库异常向上抛，由调用方事务回滚，不会产生半条会话。
+    """
+    # 为什么卡在这里：模型结论只能落到 sessions 表，绝不写 salary_records、绝不改版本状态。
+    # 生成式输出可能出错，若自动进入生效链路，双人复核就形同虚设，责任也无法归属到人。
     conn.execute(                                       # 写入调研会话，状态固定为待人工确认
         "INSERT INTO research_sessions(session_id,version_id,status,question,transcript_json,conclusion_json,confirmed_by,created_at,confirmed_at) "
         "VALUES(?,?,?,?,?,?,?,?,?)",                    # 占位符防注入
-        (session_id, version["version_id"], "WAIT_CONFIRM", question,  # 待确认状态
-         dumps(transcript), dumps(conclusion), None, now_utc(), None),  # 结论已结构化但尚未生效
+        (result["session_id"], result["version_id"], "WAIT_CONFIRM", result["question"],  # 待确认状态
+         dumps(result["transcript"]), dumps(result["conclusion"]), None, now_utc(), None),  # 结论已结构化但尚未生效
     )                                                   # 插入结束
-    # 为什么卡在这里：模型结论只能落到 sessions 表，绝不写 salary_records、绝不改版本状态。
-    # 生成式输出可能出错，若自动进入生效链路，双人复核就形同虚设，责任也无法归属到人。
-    return {"session_id": session_id, "status": "WAIT_CONFIRM",  # 返回待确认会话
-            "rounds": rounds, "conclusion": conclusion, "transcript": transcript,
-            "actor_id": actor_id}                       # 附带发起人与完整轨迹
+
+
+def run_research(conn, cfg: dict, version: dict, question: str,
+                 field_answers: dict[str, str], actor_id: str) -> dict:
+    """兼容包装：跑一场调研并落库（conduct + persist 在调用方事务内）。
+
+    入参:
+        conn: 数据库连接，既用于 kb 只读检索也用于写入会话。
+        cfg: 全局配置。
+        version: 变更版本字典。
+        question: 本场调研核心问题。
+        field_answers: 现场人员答复映射。
+        actor_id: 发起人 ID。
+    出参:
+        {"session_id","status","rounds","conclusion","transcript","actor_id"}。
+    失败时:
+        模型/结论异常或写库失败抛对应异常，由调用方事务回滚。
+    """
+    result = conduct_research(conn, cfg, version, question, field_answers, actor_id)  # 先跑模型编排
+    persist_research(conn, result)                           # 再落库
+    return result                                            # 返回结果
