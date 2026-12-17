@@ -5,11 +5,26 @@ import hashlib                                                  # SHA-256 用于
 import hmac                                                     # 常数时间比较与令牌签名
 import json                                                     # 令牌载荷序列化
 import time                                                     # 生成与校验过期时间
+import uuid                                                     # 生成令牌唯一 ID（jti）
 from typing import Callable                                     # 标注返回依赖函数的类型
 
 from fastapi import Depends, Header                            # 依赖注入与请求头读取
 
 from app.response import BizError                              # 鉴权失败统一抛业务异常
+
+
+def _db_path(cfg: dict) -> str:
+    """从配置解析数据库绝对路径，供会话表读写使用。
+
+    入参:
+        cfg: 全局配置字典。
+    出参:
+        数据库绝对路径字符串。
+    失败时:
+        由 app.config.resolve_path 处理，非字符串时抛 TypeError。
+    """
+    from app.config import resolve_path                        # 延迟导入，避免配置模块与鉴权模块循环依赖
+    return str(resolve_path(cfg["db"]["path"]))                # 统一走配置解析，测试临时库也能命中
 
 
 def _b64e(raw: bytes) -> str:
@@ -76,11 +91,75 @@ def issue_token(actor_id: str, pin: str, cfg: dict) -> dict:
         # 因此"账号不存在"与"口令错误"必须返回完全相同的错误码和文案。
         raise BizError("UNAUTHORIZED", "账号或口令错误", 401)  # 统一失败，不泄露账号是否存在
     exp = int(time.time()) + int(cfg["security"]["token_ttl_seconds"])  # 计算绝对过期时间戳
-    payload = {"actor_id": user["actor_id"], "roles": user["roles"], "exp": exp}  # 载荷只放身份与过期时间
+    jti = uuid.uuid4().hex                                    # 生成本令牌唯一 ID，写入会话表以支持吊销
+    payload = {"actor_id": user["actor_id"], "roles": user["roles"],  # 载荷放身份
+               "exp": exp, "jti": jti}                        # 放过期时间与会话 ID
     body = _b64e(json.dumps(payload, separators=(",", ":")).encode("utf-8"))  # 紧凑序列化后编码
     token = f"{body}.{_sign(body, cfg['security']['token_secret'])}"  # 载荷与签名用点号拼接
+    _register_session(cfg, jti, user["actor_id"], exp)        # 登记会话：签发即可被单独吊销
     return {"token": token, "expires_at": exp,               # 返回令牌与过期时间
             "actor": {"actor_id": user["actor_id"], "name": user["name"], "roles": user["roles"]}}  # 返回身份摘要
+
+
+def _register_session(cfg: dict, jti: str, actor_id: str, exp: int) -> None:
+    """把新签发的令牌登记到会话表，使其可被单独吊销。
+
+    入参:
+        cfg: 全局配置，用于解析数据库路径。
+        jti: 令牌唯一 ID。
+        actor_id: 所属账号 ID。
+        exp: 过期时间戳。
+    出参:
+        无返回值，成功时会话已入库。
+    失败时:
+        写库异常向上抛，由调用方（签发接口）转成 500；令牌不会在会话表缺失的情况下返回。
+    """
+    from app.db import dumps, new_id, now_utc, session          # 延迟导入，避免模块加载顺序循环依赖
+    with session(_db_path(cfg)) as conn:                        # 短连接，登记后立即关闭
+        conn.execute(                                           # 插入会话记录
+            "INSERT OR REPLACE INTO auth_sessions(jti,actor_id,issued_at,expires_at,revoked) VALUES(?,?,?,?,0)",  # 占位符
+            (jti, actor_id, now_utc(), int(exp)),               # 绑定会话 ID、账号、签发与过期时间
+        )                                                       # 插入结束
+
+
+def revoke_token(cfg: dict, jti: str) -> bool:
+    """吊销指定会话（把 revoked 置 1），使其令牌立即失效。
+
+    入参:
+        cfg: 全局配置，用于解析数据库路径。
+        jti: 要吊销的令牌会话 ID。
+    出参:
+        True 表示本次确实吊销了一条有效会话；False 表示会话不存在或已吊销。
+    失败时:
+        写库异常向上抛，由调用方转成 500。
+    """
+    from app.db import session                                  # 延迟导入，避免循环依赖
+    with session(_db_path(cfg)) as conn:                        # 短连接
+        cur = conn.execute(                                     # 条件更新：只吊销仍然有效的会话
+            "UPDATE auth_sessions SET revoked=1 WHERE jti=? AND revoked=0",  # 幂等更新
+            (jti,),                                             # 绑定会话 ID
+        )                                                       # 更新结束
+        return cur.rowcount > 0                                 # 返回是否真的改动了记录
+
+
+def revoke_all_for_actor(cfg: dict, actor_id: str) -> int:
+    """吊销指定账号的全部会话（如改密、停用账号时批量失效）。
+
+    入参:
+        cfg: 全局配置。
+        actor_id: 账号 ID。
+    出参:
+        本次实际吊销的会话条数。
+    失败时:
+        写库异常向上抛，由调用方转成 500。
+    """
+    from app.db import session                                  # 延迟导入，避免循环依赖
+    with session(_db_path(cfg)) as conn:                        # 短连接
+        cur = conn.execute(                                     # 批量条件更新
+            "UPDATE auth_sessions SET revoked=1 WHERE actor_id=? AND revoked=0",  # 幂等更新
+            (actor_id,),                                        # 绑定账号 ID
+        )                                                       # 更新结束
+        return cur.rowcount                                     # 返回吊销条数
 
 
 def parse_token(token: str, cfg: dict) -> dict:
@@ -108,6 +187,19 @@ def parse_token(token: str, cfg: dict) -> dict:
         raise BizError("UNAUTHORIZED", "令牌已过期", 401)     # 过期必须重新签发
     if not payload.get("actor_id") or not payload.get("roles"):  # 身份字段缺失的令牌不可信
         raise BizError("UNAUTHORIZED", "令牌身份不完整", 401) # 拒绝继续
+    jti = payload.get("jti")                                   # 取会话 ID（旧令牌可能没有）
+    if jti:                                                    # 带 jti 的新令牌要查会话表
+        # 为什么查这里：令牌本身无状态，一旦签发在过期前无法作废；退出登录或强制下线时
+        # 只能靠服务端会话表的 revoked 标记立即拦住，这是"可吊销"的核心闸口。
+        from app.db import session                             # 延迟导入，避免循环依赖
+        with session(_db_path(cfg)) as conn:                   # 短只读连接
+            row = conn.execute(                                # 查会话状态
+                "SELECT revoked FROM auth_sessions WHERE jti=?", (jti,)  # 按会话 ID 定位
+            ).fetchone()                                       # 取一行
+        if row is None:                                        # 会话记录不存在
+            raise BizError("UNAUTHORIZED", "令牌会话无效", 401)  # 拒绝：可能是被清理或伪造的 jti
+        if int(row["revoked"]) == 1:                           # 已被吊销
+            raise BizError("UNAUTHORIZED", "令牌已吊销，请重新登录", 401)  # 立即失效，不等过期
     return payload                                             # 返回已验证身份
 
 

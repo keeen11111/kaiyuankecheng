@@ -256,7 +256,9 @@ async function doLogin(){                                       // 登录：签�
   finally { btn.disabled = false; btn.textContent = "登 录"; }  // 无论成败都恢复按钮
 }                                                               // 登录函数结束
 
-function doLogout(){                                            // 退出：清空内存状态并回到登录页
+async function doLogout(){                                      // 退出：先通知服务端吊销令牌，再清空本地状态
+  const oldToken = S.token;                                     // 保存当前令牌用于吊销
+  if (oldToken) { try { await fetch("/api/v1/auth/logout", { method:"POST", headers:{ Authorization:"Bearer " + oldToken } }); } catch(e) {} }  // 尽力吊销，网络失败也继续本地退出，避免用户卡在已登录态
   S.token = ""; S.actor = null; S.versions = []; S.audit = null; S.research = null;  // 清空全部敏感状态
   S.page = 1;                                                   // 列表页码复位，下次登录从第一页开始
   $("app").classList.add("hidden");                            // 隐藏应用主体

@@ -103,6 +103,17 @@ CREATE TABLE IF NOT EXISTS audit_log (                       -- 审计流水，�
     prev_hash    TEXT NOT NULL,                               -- 上一条记录的哈希
     row_hash     TEXT NOT NULL                                -- 本条记录哈希，串联成链
 );                                                            -- 审计表结束
+
+CREATE TABLE IF NOT EXISTS auth_sessions (                    -- 令牌会话表，支持主动吊销
+    jti          TEXT PRIMARY KEY,                            -- 令牌唯一 ID，写进 token 载荷
+    actor_id     TEXT NOT NULL,                               -- 所属账号 ID，便于按人吊销
+    issued_at    TEXT NOT NULL,                               -- 签发时间（UTC ISO8601）
+    expires_at   INTEGER NOT NULL,                            -- 过期时间戳，与 token exp 一致
+    revoked      INTEGER NOT NULL DEFAULT 0,                  -- 吊销标记：0 有效，1 已吊销
+    CHECK (revoked IN (0,1))                                  -- 硬约束，只允许 0/1
+);                                                            -- 会话表结束
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_actor            -- 按账号检索会话的索引，便于按人批量吊销
+    ON auth_sessions(actor_id);                               -- 索引建在 actor_id 上
 """
 
 # 状态机常量：集中定义，服务层与验证脚本共用，避免各处硬编码字符串

@@ -13,7 +13,8 @@ from app.models import (ChangeCloneIn, ChangeCreateIn, EffectiveIn,  # 全部请
                         ResearchRunIn, ReviewIn, TokenIn)
 from app.prompts import load_prompts                        # 启动时校验提示词文件可读
 from app.response import BizError, install_handlers, ok      # 统一响应与全局异常处理
-from app.security import require_roles                        # 角色校验依赖工厂（免登录后门已删除）
+from app.security import current_actor, require_roles          # 角色校验依赖与身份解析（免登录后门已删除）
+from app.security import revoke_token                          # 令牌吊销：退出登录时立即失效当前会话
 
 
 @asynccontextmanager                                          # 声明异步生命周期上下文
@@ -84,6 +85,24 @@ async def post_token(request: Request, body: TokenIn) -> dict:
         账号或口令错误抛 UNAUTHORIZED(401)，统一结构返回。
     """
     return ok(service.sign_token(request.app.state.cfg, body))  # 委托服务层校验口令
+
+
+@app.post("/api/v1/auth/logout")                             # 退出登录：吊销当前令牌会话
+async def post_logout(request: Request,
+                      actor: dict = Depends(current_actor)) -> dict:
+    """吊销当前令牌，使其立即失效（无需等到期）。
+
+    入参:
+        request: 当前请求。
+        actor: 已通过签名与会话校验的身份，含 jti。
+    出参:
+        统一结构，data 为 {"revoked": true/false}，表示是否真的吊销了一条有效会话。
+    失败时:
+        令牌无效由依赖拦截为 401；写库失败由全局处理器转成 500。
+    """
+    jti = actor.get("jti", "")                                # 取当前令牌的会话 ID
+    revoked = revoke_token(request.app.state.cfg, jti) if jti else False  # 吊销；无 jti 的旧令牌无需处理
+    return ok({"revoked": revoked})                           # 统一封装，重复退出是幂等的
 
 
 @app.post("/api/v1/kb/documents")                            # 知识库文档入库
