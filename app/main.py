@@ -147,28 +147,33 @@ async def post_change(request: Request, body: ChangeCreateIn,
     return ok(data)                                        # 统一封装
 
 
-@app.get("/api/v1/changes")                                 # 版本列表（支持筛选）
+@app.get("/api/v1/changes")                                 # 版本列表（支持筛选与分页）
 async def get_changes(request: Request,
                       status: str | None = Query(default=None, max_length=32),  # 状态筛选
                       emp_id: str | None = Query(default=None, max_length=64),  # 工号筛选
                       q: str | None = Query(default=None, max_length=100),      # 关键词筛选
+                      limit: int | None = Query(default=None, ge=1, le=500),   # 分页大小，缺省不分页
+                      offset: int = Query(default=0, ge=0),                    # 分页偏移，默认 0
                       actor: dict = Depends(require_roles("OPERATOR", "REVIEWER", "ADMIN"))) -> dict:
-    """列出变更版本，可按状态 / 工号 / 关键词筛选。
+    """列出变更版本，可按状态 / 工号 / 关键词筛选与分页。
 
     入参:
         request: 当前请求。
         status: 可选状态筛选值，非法值返回 422。
         emp_id: 可选工号筛选。
         q: 可选关键词，匹配事由 / 版本 ID / 经办人。
+        limit: 可选分页大小，1~500；不传则返回全部（兼容旧前端）。
+        offset: 分页偏移量，非负；仅当 limit 传入时生效。
         actor: 已校验身份，决定金额是否脱敏。
     出参:
         统一结构，data 为版本视图列表（仍是数组，兼容既有前端）。
     失败时:
-        状态值非法返回 INVALID_STATUS_FILTER(422)；数据库读取失败返回 INTERNAL_ERROR(500)。
+        状态值非法返回 INVALID_STATUS_FILTER(422)；分页越界返回 VALIDATION_ERROR(422)；数据库读取失败返回 500。
     """
     with db.session(_db_path(request)) as conn:             # 只读连接
         data = service.list_changes(conn, request.app.state.cfg, actor,  # 查询并脱敏
-                                    status=status, emp_id=emp_id, keyword=q)  # 透传筛选条件
+                                    status=status, emp_id=emp_id, keyword=q,  # 透传筛选条件
+                                    limit=limit, offset=offset)            # 透传分页参数
     return ok(data)                                        # 统一封装
 
 

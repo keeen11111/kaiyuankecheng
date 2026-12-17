@@ -41,6 +41,9 @@ tr:hover td{background:#fbfcfe}                                 /* 行悬停 */
 .btn.danger{background:#fff;border-color:#f5c9c9;color:var(--red)}  /* 驳回按钮 */
 .btn:disabled{opacity:.45;cursor:not-allowed}                   /* 禁用态 */
 .btn+.btn{margin-left:5px}                                      /* 相邻按钮间距 */
+.pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)}  /* 分页控件行 */
+.pager-info{color:var(--sub);font-size:12px;margin-right:auto}  /* 分页区间提示，靠左 */
+.pager-num{color:var(--ink);font-size:12px;font-weight:600;min-width:52px;text-align:center}  /* 当前页/总页数 */
 input[type=text],input[type=password],input[type=number],select,textarea{width:100%;border:1px solid var(--line);border-radius:7px;padding:8px 10px;background:#fff;outline:none}  /* 输入控件 */
 input:focus,select:focus,textarea:focus{border-color:var(--pri);box-shadow:0 0 0 3px rgba(47,111,235,.1)}  /* 聚焦态 */
 label{display:block;font-size:12px;color:var(--sub);margin:0 0 4px}  /* 表单标签 */
@@ -182,8 +185,9 @@ label{display:block;font-size:12px;color:var(--sub);margin:0 0 4px}  /* 表单�
 <script>                                                        <!-- 原生 JS：不引入任何前端框架 -->
 "use strict";                                                   // 启用严格模式，避免隐式全局污染
 
+const PAGE_SIZE = 10;                                           // 客户端分页每页条数，避免大列表一次渲染过多行
 const S = { token:"", actor:null, view:"dashboard", versions:[], health:null, audit:null, kbHits:[], research:null,  // 全局状态，仅保存在内存
-            filter:{ status:"", q:"" }, chain:null };      // filter 为列表筛选条件，chain 为详情里的历史版本链
+            filter:{ status:"", q:"" }, page:1, chain:null }; // filter 为筛选条件，page 为列表当前页，chain 为详情里的历史版本链
 
 const STATUS = {                                                // 状态到中文名与样式类的映射
   DRAFT:["草稿","st-draft"], RESEARCHING:["调研中","st-research"], RESEARCH_DONE:["结论已确认","st-research"],  // 前三个状态
@@ -254,6 +258,7 @@ async function doLogin(){                                       // 登录：签�
 
 function doLogout(){                                            // 退出：清空内存状态并回到登录页
   S.token = ""; S.actor = null; S.versions = []; S.audit = null; S.research = null;  // 清空全部敏感状态
+  S.page = 1;                                                   // 列表页码复位，下次登录从第一页开始
   $("app").classList.add("hidden");                            // 隐藏应用主体
   $("login").classList.remove("hidden");                      // 显示登录层
   $("lg-pin").value = "";                                     // 清空口令框
@@ -381,7 +386,11 @@ function versionTable(list){                                    // 生成版本�
 
 function viewChanges(){                                         // 变更版本视图
   const canCreate = isOp();                                    // 是否具备创建权限
-  const list = filteredVersions();                             // 按当前筛选条件取出可见版本
+  const all = filteredVersions();                              // 按当前筛选条件取出可见版本（全量）
+  const pages = Math.max(1, Math.ceil(all.length / PAGE_SIZE)); // 总页数，至少 1 页
+  if (S.page > pages) S.page = pages;                          // 筛选后页数变少时把当前页夹到合法范围
+  const start = (S.page - 1) * PAGE_SIZE;                      // 本页起始下标
+  const list = all.slice(start, start + PAGE_SIZE);            // 当前页可见版本（切片显示，统计仍用全量）
   return [                                                    // 数组拼装
     `<div class="page-head"><div><h2>变更版本</h2><div class="muted">每次调薪生成一个不可变版本，原记录生效前不改动</div></div></div>`,  // 页头
     `<div class="card"><h3>筛选</h3><div class="form-grid">`,   // 筛选卡片
@@ -398,11 +407,28 @@ function viewChanges(){                                         // 变更版本�
       + `<div class="field"><label>变更事由</label><input type="text" id="c-reason" value="年度绩效调薪，需完成现场取证"></div>`  // 事由
       + `<div class="field"><label>调研核心问题</label><input type="text" id="c-question" value="核实岗位职级、绩效依据与生效月份"></div>`  // 调研问题
       + `</div><button class="btn pri" onclick="createChange()">创建版本</button></div>` : "",  // 提交按钮
-    `<div class="card"><h3>版本列表（${list.length}${list.length !== S.versions.length ? " / 共 " + S.versions.length : ""}）</h3>`,  // 列表卡片，筛选时显示总数
-    list.length ? versionTable(list) : `<div class="empty">没有符合筛选条件的版本</div>`,  // 表格或空状态
+    `<div class="card"><h3>版本列表（共 ${all.length} 条${all.length !== S.versions.length ? "，已筛选" : ""}）</h3>`,  // 列表卡片，显示筛选后的总数
+    list.length ? versionTable(list) : `<div class="empty">没有符合筛选条件的版本</div>`,  // 表格或空状态（当前页切片）
+    pages > 1 ? pagerHtml(S.page, pages, all.length) : "",     // 超过一页才显示分页控件
     `</div>`                                                   // 卡片结束
   ].join("");                                                  // 拼成完整 HTML
 }                                                               // 变更版本视图结束
+
+function pagerHtml(page, pages, total){                         // 生成分页控件 HTML：上一页/页码/下一页
+  const start = (page - 1) * PAGE_SIZE + 1;                     // 本页第一条的序号（1 基）
+  const end = Math.min(page * PAGE_SIZE, total);                // 本页最后一条的序号
+  return `<div class="pager">`                                 // 分页容器
+    + `<span class="pager-info">第 ${start}-${end} 条 / 共 ${total} 条</span>`  // 区间提示
+    + `<button class="btn" ${page <= 1 ? "disabled" : ""} onclick="setPage(${page - 1})">上一页</button>`  // 上一页，首页禁用
+    + `<span class="pager-num">${page} / ${pages}</span>`       // 当前页 / 总页数
+    + `<button class="btn" ${page >= pages ? "disabled" : ""} onclick="setPage(${page + 1})">下一页</button>`  // 下一页，末页禁用
+    + `</div>`;                                                 // 容器结束
+}                                                               // 分页控件结束
+
+function setPage(n){                                            // 切换列表页码并重绘
+  S.page = Math.max(1, n);                                      // 页码不得小于 1
+  render();                                                     // 只重绘主内容，不重新拉接口
+}                                                               // 翻页结束
 
 function filteredVersions(){                                    // 按筛选条件过滤版本列表（纯前端，数据量小无需请求）
   const f = S.filter;                                          // 取当前筛选条件
@@ -415,11 +441,13 @@ function filteredVersions(){                                    // 按筛选条�
 
 function setFilter(key, value){                                 // 修改筛选条件并重绘列表
   S.filter[key] = value;                                        // 写入对应字段
+  S.page = 1;                                                   // 条件变化后回到第一页，避免停在越界页
   render();                                                     // 只重绘主内容，不重新拉接口
 }                                                               // 筛选更新结束
 
 function resetFilter(){                                         // 清空全部筛选条件
   S.filter = { status:"", q:"" };                               // 恢复默认
+  S.page = 1;                                                   // 回到第一页
   render();                                                     // 重绘
 }                                                               // 重置结束
 

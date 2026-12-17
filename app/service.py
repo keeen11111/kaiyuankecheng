@@ -267,8 +267,10 @@ def create_change(conn: sqlite3.Connection, cfg: dict, actor: dict, payload: Any
 
 def list_changes(conn: sqlite3.Connection, cfg: dict, actor: dict,
                  status: str | None = None, emp_id: str | None = None,
-                 keyword: str | None = None) -> list[dict]:
-    """列出变更版本，支持按状态、工号、关键词筛选（按创建时间倒序）。
+                 keyword: str | None = None,
+                 limit: int | None = None,
+                 offset: int = 0) -> list[dict]:
+    """列出变更版本，支持按状态、工号、关键词筛选（按创建时间倒序）与分页。
 
     入参:
         conn: 数据库连接。
@@ -277,11 +279,21 @@ def list_changes(conn: sqlite3.Connection, cfg: dict, actor: dict,
         status: 可选状态筛选，必须是合法状态值，None 表示不筛选。
         emp_id: 可选工号筛选，None 表示不筛选。
         keyword: 可选关键词，匹配事由 / 版本 ID / 经办人，None 表示不筛选。
+        limit: 可选分页大小，None 表示不分页（保持旧行为返回全量）；传入时为正整数。
+        offset: 分页偏移量，默认 0，仅当 limit 非空时生效。
     出参:
-        版本视图列表。
+        版本视图列表；limit 非空时最多返回 limit 条，从 offset 处开始。
     失败时:
-        状态值非法抛 BizError("INVALID_STATUS_FILTER", 422)；数据库读取失败抛 sqlite3.Error，由全局处理器转成 500。
+        状态值非法抛 BizError("INVALID_STATUS_FILTER", 422)；分页参数非法抛
+        BizError("INVALID_PAGINATION", 422)；数据库读取失败抛 sqlite3.Error，由全局处理器转成 500。
     """
+    # 为什么在服务端校验分页参数：limit/offset 来自查询串，若不设上限，
+    # 一次请求可拉走整库并撑爆响应体；统一在这里兜底，前端或脚本绕过前端也拦得住。
+    if limit is not None:                                       # 只有显式传了分页才校验
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 500:  # 排除布尔与越界
+            raise BizError("INVALID_PAGINATION", "limit 必须是 1~500 的整数", 422)  # 越界直接拒绝
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:  # offset 不能为负
+            raise BizError("INVALID_PAGINATION", "offset 必须是非负整数", 422)  # 负数无意义
     sql = ["SELECT * FROM salary_change_versions WHERE 1=1"]    # 用 1=1 作为拼接起点，后续条件统一以 AND 追加
     args: list[Any] = []                                        # 与占位符一一对应的参数列表，杜绝字符串拼 SQL
     if status:                                                  # 传了状态才加条件
@@ -297,6 +309,9 @@ def list_changes(conn: sqlite3.Connection, cfg: dict, actor: dict,
         sql.append("AND (reason LIKE ? OR version_id LIKE ? OR operator_id LIKE ?)")  # 三个可检索字段
         args.extend([like, like, like])                         # 同一关键词绑定三次
     sql.append("ORDER BY created_at DESC")                      # 倒序，最近创建的在前
+    if limit is not None:                                       # 显式分页才追加 LIMIT/OFFSET
+        sql.append("LIMIT ? OFFSET ?")                          # 用占位符，值仍走参数绑定
+        args.extend([limit, offset])                            # 绑定分页参数，杜绝注入
     rows = conn.execute(" ".join(sql), args).fetchall()         # 参数化执行，避免注入
     return [_view_version(conn, cfg, actor, dict(r)) for r in rows]  # 逐个构造脱敏视图
 
