@@ -6,9 +6,9 @@
 覆盖点：
     1. /api/v1/auth/demo 免登录接口已彻底移除（404），前端不再有任何自动登录路径。
     2. 输错口令（含各种猜测）全部 401，拿不到令牌，进不了任何业务接口。
-    3. 正确口令才能签发令牌，且令牌能访问受保护接口。
+    3. 正确口令才能签发令牌，且令牌能访问受保护接口（Bearer 头与 query 双通道）。
     4. 根路径跳转到 /ui 时保留 sharecode 查询串，公网分享链接不被鉴权层拦成 403。
-    5. 前端源码不含 demo 自动登录调用，密码显隐按钮有可见样式。
+    5. 前端源码不含 demo 自动登录调用，密码显隐按钮有可见样式，且前端在 URL 上附带令牌后备通道。
 """
 
 import os                                                       # 注入隔离环境变量
@@ -91,10 +91,18 @@ def main() -> None:
         check("正确口令签发令牌(200)", good.status_code == 200 and bool(token),  # 断言
               f"HTTP={good.status_code}")                        # 详情
 
-        # 5. 令牌能访问受保护接口
+        # 5. 令牌能访问受保护接口（Bearer 头通道）
         authed = client.get("/api/v1/changes", headers={"Authorization": "Bearer " + token})  # 带令牌访问
         check("令牌可访问业务接口(200)", authed.status_code == 200,  # 断言
               f"HTTP={authed.status_code}")                      # 详情
+
+        # 5b. query 令牌后备通道：兼容剥离 Authorization 头的公开代理
+        via_query = client.get("/api/v1/changes", params={"token": token})  # 不带头，仅用 query
+        check("query令牌后备通道可用(200)", via_query.status_code == 200,  # 断言
+              f"HTTP={via_query.status_code}")                    # 详情
+        no_token = client.get("/api/v1/changes")                 # 头与 query 都不带
+        check("无令牌仍被拒绝(401)", no_token.status_code == 401,  # 断言：后备通道不放宽鉴权
+              f"HTTP={no_token.status_code}")                     # 详情
 
         # 6. 根路径跳转必须保留 sharecode，否则公网分享链接被鉴权层拦成 403
         jump = client.get("/?sharecode=DIY5KYVB4U", follow_redirects=False)  # 不跟随重定向，读取 Location
@@ -108,6 +116,8 @@ def main() -> None:
     pw_rule = [ln for ln in html.splitlines() if ".pw-toggle{" in ln]  # 找到按钮样式规则那一行
     pw_visible = bool(pw_rule) and "border:1px solid var(--pri)" in pw_rule[0] and "background:var(--pri-soft)" in pw_rule[0]  # 断言主色边框+浅底
     check("密码显隐按钮有可见样式", pw_visible, "主色边框+浅底")  # 断言
+    check("前端带query令牌后备通道", "token=" in html and "encodeURIComponent(S.token)" in html,  # 断言：代理剥离头时仍可用
+          "api() 在 URL 附加 token")                             # 详情
 
     passed = sum(1 for _, c in RESULTS if c)                     # 统计通过数
     total = len(RESULTS)                                        # 总数

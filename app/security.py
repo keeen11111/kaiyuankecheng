@@ -8,7 +8,7 @@ import time                                                     # 生成与校�
 import uuid                                                     # 生成令牌唯一 ID（jti）
 from typing import Callable                                     # 标注返回依赖函数的类型
 
-from fastapi import Depends, Header                            # 依赖注入与请求头读取
+from fastapi import Depends, Header, Query                     # 依赖注入、请求头与查询参数读取
 
 from app.response import BizError                              # 鉴权失败统一抛业务异常
 
@@ -203,20 +203,30 @@ def parse_token(token: str, cfg: dict) -> dict:
     return payload                                             # 返回已验证身份
 
 
-def current_actor(authorization: str = Header(default="")) -> dict:
-    """FastAPI 依赖：从 Authorization 头解析当前身份。
+def current_actor(authorization: str = Header(default=""),
+                  token: str | None = Query(default=None)) -> dict:
+    """FastAPI 依赖：从 Authorization 头或 query 参数解析当前身份。
 
     入参:
         authorization: 形如 "Bearer xxx" 的请求头，缺失时为空串。
+        token: 可选 query 参数令牌，作为请求头不可用时的后备通道。
     出参:
         已验证的身份字典。
     失败时:
-        头缺失或格式不对抛 BizError("UNAUTHORIZED", 401)，请求不会进入业务函数。
+        两处都没有可用令牌抛 BizError("UNAUTHORIZED", 401)，请求不会进入业务函数。
     """
-    if not authorization.startswith("Bearer "):               # 只接受 Bearer 方案
-        raise BizError("UNAUTHORIZED", "请使用 Bearer 令牌", 401)  # 明确提示但不泄露细节
+    raw = ""                                                   # 最终待校验的令牌字符串
+    if authorization and authorization.startswith("Bearer "):  # 优先用标准 Bearer 头
+        raw = authorization[len("Bearer "):].strip()          # 去掉方案前缀
+    elif token:                                                # 头不可用时退回 query 参数
+        # 为什么要这条后备：某些公开分享/反向代理会剥离 Authorization 头，
+        # 前端即使正确带了 Bearer 也到不了应用；query 通道保证这类环境仍可用。
+        # 两种通道拿到令牌后走完全相同的签名与会话校验，安全强度一致。
+        raw = token.strip()                                    # 取 query 令牌
+    if not raw:                                                # 两处都没有令牌
+        raise BizError("UNAUTHORIZED", "请使用 Bearer 令牌", 401)  # 统一拒绝，不泄露细节
     from app.config import load_config                        # 延迟导入，避免模块加载顺序循环依赖
-    return parse_token(authorization[len("Bearer "):].strip(), load_config())  # 去掉前缀后校验
+    return parse_token(raw, load_config())                     # 校验令牌签名、有效期与会话状态
 
 
 def require_roles(*allowed: str) -> Callable:

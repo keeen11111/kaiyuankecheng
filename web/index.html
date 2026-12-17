@@ -213,12 +213,19 @@ function toast(msg, isErr){                                     // 显示全局�
   toast.timer = setTimeout(() => t.classList.add("hidden"), 3600);  // 3.6 秒后自动隐藏
 }                                                               // 提示函数结束
 
-async function api(path, opts){                                 // 统一请求封装，处理 Bearer 令牌与统一响应结构
+async function api(path, opts){                                 // 统一请求封装，处理令牌与统一响应结构
   const o = opts || {};                                         // 参数缺省时按空对象处理
   const headers = Object.assign({}, o.headers || {});          // 复制调用方自定义头
-  if (S.token) headers["Authorization"] = "Bearer " + S.token;  // 有令牌就带上
+  if (S.token) headers["Authorization"] = "Bearer " + S.token;  // 标准通道：Bearer 请求头
   if (o.body) headers["Content-Type"] = "application/json";   // 有请求体就声明 JSON
-  const res = await fetch(path, { method:o.method || "GET", headers, body:o.body ? JSON.stringify(o.body) : undefined });  // 发起同源请求
+  // 后备通道：公开分享/反向代理可能剥离 Authorization 头，故在 URL 上再带一份 token；
+  // 与请求头走同一套服务端校验，安全强度一致。登出接口也用同一封装，令牌同样能到达。
+  let url = path;                                               // 默认用原始路径
+  if (S.token) {                                                // 有令牌才附加
+    const glue = url.includes("?") ? "&" : "?";                // 依据是否已有 query 选连接符
+    url += glue + "token=" + encodeURIComponent(S.token);      // 附加令牌查询参数
+  }
+  const res = await fetch(url, { method:o.method || "GET", headers, body:o.body ? JSON.stringify(o.body) : undefined });  // 发起同源请求
   let j;                                                        // 存放解析后的响应体
   try { j = await res.json(); } catch(e) { throw new Error("响应不是 JSON"); }  // 非 JSON 视为失败
   if (!j.ok) throw new Error((j.error?.code || "ERROR") + "：" + (j.error?.msg || ""));  // 业务失败转成异常
@@ -258,7 +265,7 @@ async function doLogin(){                                       // 登录：签�
 
 async function doLogout(){                                      // 退出：先通知服务端吊销令牌，再清空本地状态
   const oldToken = S.token;                                     // 保存当前令牌用于吊销
-  if (oldToken) { try { await fetch("/api/v1/auth/logout", { method:"POST", headers:{ Authorization:"Bearer " + oldToken } }); } catch(e) {} }  // 尽力吊销，网络失败也继续本地退出，避免用户卡在已登录态
+  if (oldToken) { try { await fetch("/api/v1/auth/logout?token=" + encodeURIComponent(oldToken), { method:"POST", headers:{ Authorization:"Bearer " + oldToken } }); } catch(e) {} }  // 双通道带令牌，尽力吊销；网络失败也继续本地退出，避免用户卡在已登录态
   S.token = ""; S.actor = null; S.versions = []; S.audit = null; S.research = null;  // 清空全部敏感状态
   S.page = 1;                                                   // 列表页码复位，下次登录从第一页开始
   $("app").classList.add("hidden");                            // 隐藏应用主体
