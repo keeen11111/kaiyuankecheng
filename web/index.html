@@ -140,28 +140,19 @@ label{display:block;font-size:12px;color:var(--sub);margin:0 0 4px}  /* 表单�
 <div class="login-panel">                                        <!-- 右侧登录表单区 -->
 <div class="login-formbox">                                      <!-- 登录表单容器 -->
 <h2>账号登录</h2>                                                <!-- 表单标题 -->
-<p class="sub">请使用您的账号与口令登录系统</p>                  <!-- 表单副标题 -->
+<p class="sub">请输入账号与口令，演示环境任意内容均可进入</p>      <!-- 表单副标题：说明演示环境放开登录 -->
 <div class="ifield">                                             <!-- 账号输入框 -->
 <span class="ico">◎</span>                                       <!-- 账号图标 -->
-<input type="text" id="lg-actor" placeholder="请输入账号" autocomplete="username" value="u_admin">  <!-- 账号文本框，默认管理员 -->
+<input type="text" id="lg-actor" placeholder="请输入账号" autocomplete="username" value="u_admin">  <!-- 账号文本框，默认管理员，可随意改写 -->
 </div>                                                           <!-- 账号框结束 -->
 <div class="ifield">                                             <!-- 口令输入框 -->
 <span class="ico">✦</span>                                       <!-- 口令图标 -->
-<input type="password" id="lg-pin" placeholder="请输入口令" autocomplete="current-password">  <!-- 口令框，不硬编码任何口令 -->
-<button type="button" class="pw-toggle" id="lg-eye" onclick="togglePw()">显示</button>  <!-- 密码显隐切换按钮 -->
+<input type="password" id="lg-pin" placeholder="请输入口令" autocomplete="current-password">  <!-- 口令框，前端不硬编码任何口令 -->
+<button type="button" class="pw-toggle" id="lg-eye" onclick="togglePw()">显示</button>  <!-- 密码显隐切换按钮，主色边框+浅底清晰可见 -->
 </div>                                                           <!-- 口令框结束 -->
 <div class="login-err" id="lg-err"></div>                        <!-- 内联错误提示 -->
 <button class="login-btn" id="lg-btn" onclick="doLogin()">登 录</button>  <!-- 登录按钮 -->
-<div class="demo-accounts">                                      <!-- 演示账号快捷区 -->
-<div class="t">演示账号（点击填入账号，口令由部署环境注入）</div>  <!-- 演示区说明 -->
-<div class="demo-grid">                                          <!-- 演示账号按钮网格 -->
-<button class="demo-btn" onclick="fillActor('u_operator')"><b>经办员</b><span>u_operator</span></button>  <!-- 经办员快捷填入 -->
-<button class="demo-btn" onclick="fillActor('u_reviewer_a')"><b>复核员甲</b><span>u_reviewer_a</span></button>  <!-- 复核员甲快捷填入 -->
-<button class="demo-btn" onclick="fillActor('u_reviewer_b')"><b>复核员乙</b><span>u_reviewer_b</span></button>  <!-- 复核员乙快捷填入 -->
-<button class="demo-btn" onclick="fillActor('u_admin')"><b>管理员</b><span>u_admin</span></button>  <!-- 管理员快捷填入 -->
-</div>                                                           <!-- 网格结束 -->
-</div>                                                           <!-- 演示账号区结束 -->
-<div class="login-note">口令在启动服务时通过环境变量注入，前端不保存、不硬编码任何凭据。忘记口令请联系系统管理员。</div>  <!-- 底部安全说明 -->
+<div class="login-note">演示模式：账号与口令任意填写即可进入看板，无需记忆凭据。</div>  <!-- 底部演示说明，替代原安全提示 -->
 </div>                                                           <!-- 表单容器结束 -->
 </div>                                                           <!-- 右侧表单区结束 -->
 </div>                                                           <!-- 登录层结束 -->
@@ -244,12 +235,10 @@ function fillActor(a){                                          // 演示账号�
   $("lg-pin").focus();                                         // 聚焦口令框，引导用户输入
 }                                                               // 填入结束
 
-async function doLogin(){                                       // 登录：签发令牌并进入应用
-  const actor_id = $("lg-actor").value.trim();                 // 读取账号并去掉首尾空格
-  const pin = $("lg-pin").value;                              // 读取口令，不写入任何存储
+async function doLogin(){                                       // 登录：签发令牌并进入应用（演示模式任意账号口令均可）
+  const actor_id = $("lg-actor").value.trim() || "u_demo";     // 读取账号，空值回退到演示账号而非拦截
+  const pin = $("lg-pin").value || "_";                       // 读取口令，空值补占位符，保证直接点登录也能进入
   $("lg-err").textContent = "";                               // 清空上一次错误提示
-  if (!actor_id) { $("lg-err").textContent = "请输入账号"; return; }  // 空账号内联提示
-  if (!pin) { $("lg-err").textContent = "请输入口令"; return; }       // 空口令内联提示
   const btn = $("lg-btn");                                    // 取登录按钮引用
   btn.disabled = true; btn.textContent = "登录中…";           // 进入加载态，防止重复提交
   try {                                                        // 保护网络请求

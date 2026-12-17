@@ -29,6 +29,7 @@ db:                                                         # 数据库配置段
 security:                                                   # 安全配置段
   token_secret: "${APP_TOKEN_SECRET}"                       # HMAC 签名密钥，必须来自环境变量，泄露等于任何人可伪造身份
   token_ttl_seconds: 3600                                   # 令牌有效期（秒），过期后必须重新签发
+  demo_login: false                                         # 演示登录开关：默认 false 保持严格校验；公网演示由 APP_DEMO_LOGIN=1 经配置覆盖开启
   users:                                                    # 本地自测用身份清单，生产应替换为统一身份系统
     - actor_id: "u_operator"                               # 经办人账号 ID
       name: "经办员"                                        # 显示名，不参与鉴权判断

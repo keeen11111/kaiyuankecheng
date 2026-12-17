@@ -41,14 +41,14 @@ def _resolve_env(node: Any, missing: list[str]) -> Any:
 
 
 def _apply_overrides(cfg: dict) -> dict:
-    """用少量运行期环境变量覆盖配置，仅用于临时数据库与 mock 模型自测。
+    """用少量运行期环境变量覆盖配置，用于临时库、mock 模型与演示登录开关。
 
     入参:
         cfg: 已完成环境变量解析的配置字典。
     出参:
-        应用覆盖后的配置字典（原地修改并返回同一对象）。
+        应用覆盖后的配置字典（原地修改并返回同一对象）；APP_DEMO_LOGIN 为真值时打开 security.demo_login。
     失败时:
-        环境变量值类型错误时不抛异常，按字符串写入；由后续使用方校验。
+        环境变量值类型错误时不抛异常，按字符串写入；演示开关仅白名单真值生效，其余值一律视为关闭。
     """
     mapping = {                                                # 覆盖表：环境变量名 -> 配置中的点分路径
         "APP_DB_PATH": ("db", "path"),                         # 验证脚本用临时库，避免污染正式数据
@@ -64,6 +64,9 @@ def _apply_overrides(cfg: dict) -> dict:
             for key in path[:-1]:                              # 逐层进入中间字典
                 cur = cur.setdefault(key, {})                   # 中间层缺失时补空字典，保证不 KeyError
             cur[path[-1]] = os.environ[env_name]               # 写入叶子节点的覆盖值
+    if os.environ.get("APP_DEMO_LOGIN", "").strip().lower() in ("1", "true", "yes", "on"):  # 仅白名单真值开启演示登录
+        # 为什么用白名单而不是 bool("0")：字符串 "0"/"false" 在 Python 里都是真值，直接 bool 会把关闭误判成开启。
+        cfg.setdefault("security", {})["demo_login"] = True    # 命中白名单才把演示开关置真，默认保持配置里的 false
     return cfg                                                 # 返回同一配置对象，方便链式调用
 
 

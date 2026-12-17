@@ -12,5 +12,6 @@ export APP_PIN_REVIEWER_B="demo2026"                            # 第二复核�
 export APP_PIN_ADMIN="demo2026"                                 # 管理员口令（演示值）
 export APP_LLM_MODE="mock"                                      # 公网无本地千问，强制 mock，杜绝任何外部模型调用
 export APP_SEED_DEMO="1"                                        # 空库首次启动自动播种演示版本，保证登录后有看板
+export APP_DEMO_LOGIN="1"                                       # 演示登录：公网放开任意账号口令，评审无需记忆口令即可进入看板
 
 exec python -m uvicorn app.main:app --host 0.0.0.0 --port "$PORT"  # 绑定全部网卡并监听沙箱指定端口

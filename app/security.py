@@ -56,16 +56,22 @@ def issue_token(actor_id: str, pin: str, cfg: dict) -> dict:
     """校验账号口令并签发短期令牌。
 
     入参:
-        actor_id: 账号 ID。
-        pin: 明文口令，仅用于本次比较，不写日志。
-        cfg: 全局配置，读取用户清单、密钥与有效期。
+        actor_id: 账号 ID；演示模式下任意字符串都接受，空值回退到 u_demo。
+        pin: 明文口令；演示模式下不参与校验，严格模式下常数时间比较且不写日志。
+        cfg: 全局配置，读取用户清单、密钥、有效期与 security.demo_login 演示开关。
     出参:
-        {"token", "expires_at", "actor": {"actor_id","name","roles"}}。
+        {"token", "expires_at", "actor": {"actor_id","name","roles"}}；演示模式命中清单用其角色，否则授予 ADMIN。
     失败时:
-        账号不存在、口令错误抛 BizError("UNAUTHORIZED", 401)；不区分两种原因，防账号枚举。
+        严格模式下账号不存在、口令错误抛 BizError("UNAUTHORIZED", 401)，不区分两种原因防账号枚举；演示模式永不因口令失败。
     """
+    demo_mode = cfg["security"].get("demo_login", False) is True     # 读取演示开关，仅布尔真值生效
     user = next((u for u in cfg["security"]["users"] if u["actor_id"] == actor_id), None)  # 在配置清单里找账号
-    if user is None or not hmac.compare_digest(str(pin), str(user["pin"])):  # 常数时间比较，防时序侧信道
+    if demo_mode and user is None:                           # 演示模式：账号不在清单里也放行
+        # 为什么默认给 ADMIN：演示环境希望任意输入都能看到完整功能（含明文与生效）；
+        # 真实部署必须关闭本开关，否则等于向所有人开放管理员权限，这是演示专用后门。
+        aid = actor_id.strip() if actor_id and actor_id.strip() else "u_demo"  # 空账号回退到演示账号
+        user = {"actor_id": aid, "name": aid, "roles": ["ADMIN"], "pin": ""}  # 动态构造管理员身份
+    if not demo_mode and (user is None or not hmac.compare_digest(str(pin), str(user["pin"]))):  # 严格模式：常数时间比较防时序侧信道
         # 为什么卡在这里：账号枚举会让攻击者先摸清有效账号再撞口令，
         # 因此"账号不存在"与"口令错误"必须返回完全相同的错误码和文案。
         raise BizError("UNAUTHORIZED", "账号或口令错误", 401)  # 统一失败，不泄露账号是否存在
